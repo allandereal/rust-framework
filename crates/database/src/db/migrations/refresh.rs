@@ -373,6 +373,11 @@ impl Database {
                 let path = options.filename.clone();
                 Ok(Self::Sqlite(options, path))
             }
+            #[cfg(feature = "database-sqlite")]
+            DriverOptions::Source(_) => Err(crate::error::fail(format!(
+                "database connection `{}` uses a data source, which has no test database",
+                entry.name
+            ))),
         }
     }
 

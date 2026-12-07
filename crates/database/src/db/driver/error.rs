@@ -61,6 +61,35 @@ pub struct ServerError {
     pub kind: ErrorKind,
 }
 
+impl ServerError {
+    /// An error of `kind`, such as one a [`DataSource`](crate::db::source::DataSource) reports.
+    #[must_use]
+    pub fn new(message: impl Into<String>, kind: ErrorKind) -> Self {
+        Self {
+            message: message.into(),
+            code: None,
+            mysql_errno: None,
+            constraint: None,
+            routine: None,
+            kind,
+        }
+    }
+
+    /// The error with an error code, such as an HTTP status.
+    #[must_use]
+    pub fn with_code(mut self, code: impl Into<String>) -> Self {
+        self.code = Some(code.into());
+        self
+    }
+
+    /// The error naming the constraint, or column, that failed.
+    #[must_use]
+    pub fn with_constraint(mut self, constraint: impl Into<String>) -> Self {
+        self.constraint = Some(constraint.into());
+        self
+    }
+}
+
 impl fmt::Display for ServerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.message)

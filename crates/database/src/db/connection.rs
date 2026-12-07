@@ -67,6 +67,13 @@ impl Connection {
         self.entry.driver.name()
     }
 
+    /// Whether the connection's URL belongs to a [`DataSource`](super::source::DataSource).
+    #[cfg(feature = "database-sqlite")]
+    #[must_use]
+    pub fn uses_source(&self) -> bool {
+        matches!(&self.entry.config.source, crate::config::database::Source::Url(url) if super::source::handles(url))
+    }
+
     /// Return the connection's SQL dialect.
     #[must_use]
     pub fn driver(&self) -> Driver {

@@ -7,6 +7,8 @@ pub(crate) mod options;
 #[cfg(feature = "database-postgres")]
 pub(crate) mod postgres;
 #[cfg(feature = "database-sqlite")]
+pub(crate) mod source;
+#[cfg(feature = "database-sqlite")]
 pub(crate) mod sqlite;
 #[cfg(feature = "database-postgres")]
 pub(crate) mod tls;
@@ -288,6 +290,9 @@ pub(crate) enum DriverConn {
     MySql(mysql::MySqlConn),
     #[cfg(feature = "database-sqlite")]
     Sqlite(sqlite::SqliteConn),
+    /// A [`DataSource`](crate::db::source::DataSource), which speaks SQLite's dialect.
+    #[cfg(feature = "database-sqlite")]
+    Source(source::SourceConn),
 }
 
 impl DriverConn {
@@ -313,6 +318,10 @@ impl DriverConn {
                 DriverOptions::Sqlite(options) => {
                     sqlite::SqliteConn::connect(options, deadline).await.map(Self::Sqlite)
                 }
+                #[cfg(feature = "database-sqlite")]
+                DriverOptions::Source(opened) => Ok(Self::Source(source::SourceConn::new(std::sync::Arc::clone(
+                    &opened.source,
+                )))),
             }
         })
     }
@@ -325,6 +334,8 @@ impl DriverConn {
             Self::MySql(conn) => conn.is_closed(),
             #[cfg(feature = "database-sqlite")]
             Self::Sqlite(conn) => conn.is_closed(),
+            #[cfg(feature = "database-sqlite")]
+            Self::Source(conn) => conn.is_closed(),
         }
     }
 
@@ -337,6 +348,8 @@ impl DriverConn {
                 Self::MySql(conn) => conn.ping().await,
                 #[cfg(feature = "database-sqlite")]
                 Self::Sqlite(conn) => conn.ping().await,
+                #[cfg(feature = "database-sqlite")]
+                Self::Source(_) => Ok(()),
             }
         })
     }
@@ -344,6 +357,8 @@ impl DriverConn {
     pub(crate) fn close(self) -> BoxFuture<'static, ()> {
         Box::pin(async move {
             match self {
+                #[cfg(feature = "database-sqlite")]
+                Self::Source(mut conn) => conn.close(),
                 #[cfg(feature = "database-postgres")]
                 Self::Postgres(conn) => conn.close().await,
                 #[cfg(feature = "database-mysql")]
@@ -363,6 +378,8 @@ impl DriverConn {
                 Self::MySql(conn) => conn.execute_simple(sql).await,
                 #[cfg(feature = "database-sqlite")]
                 Self::Sqlite(conn) => conn.execute_simple(sql).await,
+                #[cfg(feature = "database-sqlite")]
+                Self::Source(conn) => conn.execute(sql, &[], 0, None, false).await,
             }
         })
     }
@@ -390,6 +407,11 @@ impl DriverConn {
             #[cfg(feature = "database-sqlite")]
             Self::Sqlite(conn) => conn
                 .query_all(sql, params, time_precision, persistent)
+                .await
+                .map(|rows| rows.into_iter().map(DriverRow::Sqlite).collect()),
+            #[cfg(feature = "database-sqlite")]
+            Self::Source(conn) => conn
+                .query(sql, params, time_precision, None, in_transaction)
                 .await
                 .map(|rows| rows.into_iter().map(DriverRow::Sqlite).collect()),
         }
@@ -420,6 +442,11 @@ impl DriverConn {
                 .query_one(sql, params, time_precision, persistent)
                 .await
                 .map(|row| row.map(DriverRow::Sqlite)),
+            #[cfg(feature = "database-sqlite")]
+            Self::Source(conn) => conn
+                .query(sql, params, time_precision, None, in_transaction)
+                .await
+                .map(|rows| rows.into_iter().next().map(DriverRow::Sqlite)),
         }
     }
 
@@ -442,6 +469,8 @@ impl DriverConn {
             Self::MySql(conn) => conn.execute(sql, params, time_precision, persistent).await,
             #[cfg(feature = "database-sqlite")]
             Self::Sqlite(conn) => conn.execute(sql, params, time_precision, persistent).await,
+            #[cfg(feature = "database-sqlite")]
+            Self::Source(conn) => conn.execute(sql, params, time_precision, None, in_transaction).await,
         }
     }
 
@@ -470,6 +499,14 @@ impl DriverConn {
                 .returning(sql, params, time_precision, limit)
                 .await
                 .map(|(rows, modified)| (rows.into_iter().map(DriverRow::Sqlite).collect(), modified)),
+            #[cfg(feature = "database-sqlite")]
+            Self::Source(conn) => conn
+                .query(sql, params, time_precision, None, in_transaction)
+                .await
+                .map(|rows| {
+                    let modified = !rows.is_empty();
+                    (rows.into_iter().take(limit).map(DriverRow::Sqlite).collect(), modified)
+                }),
         }
     }
 
@@ -503,6 +540,16 @@ impl DriverConn {
                     .map(|(rows, res)| (rows.into_iter().map(DriverRow::Sqlite).collect(), res))
                     .collect()
             }),
+            #[cfg(feature = "database-sqlite")]
+            Self::Source(conn) => conn
+                .query(sql, params, time_precision, None, in_transaction)
+                .await
+                .map(|rows| {
+                    vec![(
+                        rows.into_iter().map(DriverRow::Sqlite).collect(),
+                        DriverResult::default(),
+                    )]
+                }),
         }
     }
 
@@ -514,6 +561,8 @@ impl DriverConn {
             Self::MySql(conn) => conn.column_names(sql).await,
             #[cfg(feature = "database-sqlite")]
             Self::Sqlite(conn) => conn.column_names(sql).await,
+            #[cfg(feature = "database-sqlite")]
+            Self::Source(conn) => conn.column_names(sql).await,
         }
     }
 
@@ -532,6 +581,8 @@ impl DriverConn {
             Self::MySql(conn) => conn.query_stream(sql, params, time_precision).await,
             #[cfg(feature = "database-sqlite")]
             Self::Sqlite(conn) => conn.query_stream(sql, params, time_precision).await,
+            #[cfg(feature = "database-sqlite")]
+            Self::Source(conn) => conn.stream(sql, params, time_precision, in_transaction).await,
         }
     }
 }

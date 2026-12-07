@@ -21,6 +21,8 @@ mod database_query_builder;
 #[cfg(feature = "database-sqlite")]
 mod database_schema;
 #[cfg(feature = "database-sqlite")]
+mod database_sources;
+#[cfg(feature = "database-sqlite")]
 mod database_writes;
 #[cfg(feature = "database-sqlite")]
 mod migrations;

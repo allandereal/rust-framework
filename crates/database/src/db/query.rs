@@ -21,7 +21,11 @@ use super::driver::LastInsertId;
 use super::driver::{DatabaseError, DriverConn, DriverResult};
 use super::pools::Lease;
 use super::routing::RoutingState;
+#[cfg(feature = "database-sqlite")]
+pub(crate) use super::source::Plan;
 use super::transaction::{Holder, Locked, Pinned};
+#[cfg(not(feature = "database-sqlite"))]
+pub(crate) enum Plan {}
 use super::{Binding, Connection, Decode, Driver, Entry, FromRow, QueryInfo, Row, SqlSafeStr, SqlStr, Value};
 
 pub(super) enum Source<'c> {
@@ -94,7 +98,13 @@ impl QueryOp {
         params: &[Value<'static>],
         precision: u8,
         in_tx: bool,
+        plan: Option<&Plan>,
     ) -> std::result::Result<QueryOutput, DatabaseError> {
+        #[cfg(feature = "database-sqlite")]
+        if let (DriverConn::Source(source), Some(plan)) = (&mut *conn, plan) {
+            return self.execute_planned(source, sql, params, precision, in_tx, plan).await;
+        }
+        let _ = plan;
         match *self {
             Self::Select => conn
                 .query_all(sql, params, precision, true, in_tx)
@@ -139,6 +149,64 @@ impl QueryOp {
     }
 }
 
+impl QueryOp {
+    /// Run a statement the query builder described on a data source, with its plan.
+    #[cfg(feature = "database-sqlite")]
+    async fn execute_planned(
+        &self,
+        source: &super::driver::source::SourceConn,
+        sql: &str,
+        params: &[Value<'static>],
+        precision: u8,
+        in_tx: bool,
+        plan: &Plan,
+    ) -> std::result::Result<QueryOutput, DatabaseError> {
+        use super::driver::DriverRow;
+        let rows = |rows: Vec<super::driver::sqlite::SqliteRow>| -> Vec<Row> {
+            rows.into_iter().map(|row| Row(DriverRow::Sqlite(row))).collect()
+        };
+        match *self {
+            Self::Select | Self::ResultSets | Self::ColumnNames => {
+                let found = rows(source.query(sql, params, precision, Some(plan), in_tx).await?);
+                Ok(match self {
+                    Self::Select => QueryOutput::Rows(found),
+                    Self::ColumnNames => QueryOutput::ColumnNames(
+                        found
+                            .first()
+                            .map(|row| row.column_names().into_iter().map(str::to_owned).collect())
+                            .unwrap_or_default(),
+                    ),
+                    _ => QueryOutput::ResultSets(vec![ResultSet {
+                        rows: found,
+                        result: QueryResult(super::driver::DriverResult::default()),
+                    }]),
+                })
+            }
+            Self::SelectOne => Ok(QueryOutput::Row(
+                rows(source.query(sql, params, precision, Some(plan), in_tx).await?)
+                    .into_iter()
+                    .next(),
+            )),
+            Self::Returning { limit, .. } => {
+                let found = rows(source.query(sql, params, precision, Some(plan), in_tx).await?);
+                let modified = !found.is_empty();
+                Ok(QueryOutput::Returning {
+                    rows: found.into_iter().take(limit).collect(),
+                    modified,
+                })
+            }
+            Self::Statement | Self::Unprepared => source
+                .execute(sql, params, precision, Some(plan), in_tx)
+                .await
+                .map(|result| QueryOutput::Result(QueryResult(result))),
+            Self::Update => source
+                .execute(sql, params, precision, Some(plan), in_tx)
+                .await
+                .map(|result| QueryOutput::Affected(result.rows_affected)),
+        }
+    }
+}
+
 impl Session {
     const fn in_transaction(&self) -> bool {
         matches!(self, Self::Transaction(_))
@@ -151,10 +219,11 @@ impl Session {
         params: &[Value<'static>],
         precision: u8,
         op: &QueryOp,
+        plan: Option<&Plan>,
     ) -> Result<QueryOutput> {
         match self {
             Self::Pooled(connection) => {
-                let result = op.execute(connection, sql, params, precision, false).await;
+                let result = op.execute(connection, sql, params, precision, false, plan).await;
                 if result.as_ref().err().is_none_or(DatabaseError::finished) {
                     connection.mark_clean();
                 }
@@ -162,7 +231,7 @@ impl Session {
             }
             Self::Transaction(locked) => {
                 let (connection, state) = locked.statement(info.location);
-                let result = op.execute(connection, sql, params, precision, true).await;
+                let result = op.execute(connection, sql, params, precision, true, plan).await;
                 state.answered();
                 locked.finish(result, info)
             }
@@ -281,6 +350,8 @@ struct ReadyQuery<'c> {
     bindings: Vec<Binding>,
     replay: bool,
     location: &'static Location<'static>,
+    /// The statement as structured data, for a data source.
+    plan: Option<Arc<Plan>>,
 }
 
 enum QueryState<'c> {
@@ -326,6 +397,7 @@ impl<'c> Query<'c> {
             bindings: Vec::new(),
             replay: false,
             location: Location::caller(),
+            plan: None,
         })))
     }
 
@@ -420,6 +492,14 @@ impl<'c> Query<'c> {
     pub fn retry_on_lost_connection(mut self) -> Self {
         if let QueryState::Ready(ready) = &mut self.0 {
             ready.replay = true;
+        }
+        self
+    }
+
+    /// Give a data source the statement as structured data.
+    pub(crate) fn with_plan(mut self, plan: Plan) -> Self {
+        if let QueryState::Ready(ready) = &mut self.0 {
+            ready.plan = Some(Arc::new(plan));
         }
         self
     }
@@ -1012,7 +1092,9 @@ async fn run_query(mut ready: ReadyQuery<'_>, op: QueryOp) -> Result<QueryOutput
     }
 
     let started = Instant::now();
-    let result = session.run(&info, sql.as_str(), &params, precision, &op).await;
+    let result = session
+        .run(&info, sql.as_str(), &params, precision, &op, ready.plan.as_deref())
+        .await;
     info.elapsed = started.elapsed().into();
     drop(session);
 
@@ -1027,7 +1109,9 @@ async fn run_query(mut ready: ReadyQuery<'_>, op: QueryOp) -> Result<QueryOutput
                 .await
                 .map_err(|error| info.locate(error))?;
             let started = Instant::now();
-            let result = session.run(&info, sql.as_str(), &params, precision, &op).await;
+            let result = session
+                .run(&info, sql.as_str(), &params, precision, &op, ready.plan.as_deref())
+                .await;
             info.elapsed += started.elapsed();
             result
         }

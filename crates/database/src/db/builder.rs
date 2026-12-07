@@ -1,7 +1,7 @@
 //! Queries you build clause by clause, which compile to an [`Query`](crate::db::Query) for
 //! the connection's driver.
 
-mod compile;
+pub(crate) mod compile;
 mod execute;
 mod expr;
 mod internals;
@@ -25,6 +25,7 @@ pub use self::expr::{
 pub use self::internals::{BuilderInternals, ColumnTest, ConditionInternals, ExprInternals, OrderInternals, Test};
 pub(crate) use self::model::{Creates, Entries, InlineColumn, Loader, Timestamps};
 
+pub(crate) use self::expr::{Aggregate, Case, ConditionKind, Escape, List, Target};
 pub(crate) use self::expr::{ColumnName, ExprKind, Requalify, SourceKind, row_number};
 
 /// Start a query on a table of the default connection.

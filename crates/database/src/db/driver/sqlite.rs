@@ -971,3 +971,54 @@ fn sqlite_type_mismatch(expected: &str, actual: &SqliteCell) -> crate::Error {
         "mismatched types; Rust type `{expected}` is not compatible with SQLite type `{kind}`"
     ))
 }
+
+/// Encode a value as a data source receives it.
+pub(crate) fn encode_cell(
+    value: &Value<'static>,
+    time_precision: u8,
+) -> Result<crate::db::source::Cell, DatabaseError> {
+    Ok(cell_of(
+        encode_params(std::slice::from_ref(value), time_precision)?.remove(0),
+    ))
+}
+
+/// Encode bindings as a data source receives them.
+pub(crate) fn encode_cells(
+    params: &[Value<'static>],
+    time_precision: u8,
+) -> Result<Vec<crate::db::source::Cell>, DatabaseError> {
+    Ok(encode_params(params, time_precision)?
+        .into_iter()
+        .map(cell_of)
+        .collect())
+}
+
+fn cell_of(param: SqliteParam) -> crate::db::source::Cell {
+    use crate::db::source::Cell;
+    match param {
+        SqliteParam::Null => Cell::Null,
+        SqliteParam::Integer(n) => Cell::Integer(n),
+        SqliteParam::Real(v) => Cell::Real(v),
+        SqliteParam::Text(text) => Cell::Text(text),
+        SqliteParam::Blob(bytes) => Cell::Blob(bytes),
+    }
+}
+
+impl SqliteRow {
+    /// A row a data source returned.
+    pub(crate) fn from_cells(columns: Arc<[String]>, cells: Vec<crate::db::source::Cell>) -> Self {
+        use crate::db::source::Cell;
+        let values = cells
+            .into_iter()
+            .map(|cell| match cell {
+                Cell::Null => SqliteCell::Null,
+                Cell::Integer(n) => SqliteCell::Integer(n),
+                Cell::Boolean(b) => SqliteCell::Integer(i64::from(b)),
+                Cell::Real(v) => SqliteCell::Real(v),
+                Cell::Text(text) => SqliteCell::Text(text),
+                Cell::Blob(bytes) => SqliteCell::Blob(bytes),
+            })
+            .collect();
+        Self { columns, values }
+    }
+}

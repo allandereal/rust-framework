@@ -104,6 +104,12 @@ impl Execution {
     }
 
     fn query(&self, statement: Statement<'_>) -> Query<'static> {
+        #[cfg(feature = "database-sqlite")]
+        let plan = self
+            .connection
+            .uses_source()
+            .then(|| crate::db::source::plan(&statement, self.connection.entry.config.time_precision))
+            .flatten();
         let sql = match compile(self.connection.driver(), statement) {
             Ok(sql) => sql,
             Err(error) => return Query::failed(error.at(self.location)),
@@ -114,6 +120,10 @@ impl Execution {
         }
         if self.use_write_connection {
             query = query.use_write_connection();
+        }
+        #[cfg(feature = "database-sqlite")]
+        if let Some(plan) = plan {
+            query = query.with_plan(plan);
         }
 
         query

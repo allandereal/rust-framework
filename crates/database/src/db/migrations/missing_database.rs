@@ -57,7 +57,9 @@ impl MissingDatabase {
                 (name, source)
             }
             #[cfg(feature = "database-sqlite")]
-            DriverOptions::Sqlite(_) => unreachable!("only PostgreSQL and MySQL report a missing database"),
+            DriverOptions::Sqlite(_) | DriverOptions::Source(_) => {
+                unreachable!("only PostgreSQL and MySQL report a missing database")
+            }
         };
         server.source = source;
 

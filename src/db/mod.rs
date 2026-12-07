@@ -37,6 +37,9 @@ mod commands;
 mod provider;
 mod seed;
 
+/// Connections backed by a data source, such as a REST API or files, instead of a SQL database.
+#[cfg(feature = "database-sqlite")]
+pub use laravel_database::db::source;
 pub(crate) use laravel_database::db::*;
 #[doc(hidden)]
 pub use laravel_database::db::{

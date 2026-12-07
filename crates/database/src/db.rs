@@ -17,6 +17,8 @@ mod pools;
 mod query;
 mod row;
 mod sanitize;
+#[cfg(feature = "database-sqlite")]
+pub mod source;
 pub(crate) use laravel_core::db::routing;
 pub mod schema;
 #[doc(hidden)]

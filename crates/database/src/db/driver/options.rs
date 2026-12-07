@@ -27,6 +27,9 @@ pub(crate) enum DriverOptions {
     MySql { options: MySqlOptions, mariadb: bool },
     #[cfg(feature = "database-sqlite")]
     Sqlite(SqliteOptions),
+    /// A [`DataSource`](crate::db::source::DataSource) registered for the URL's scheme.
+    #[cfg(feature = "database-sqlite")]
+    Source(crate::db::source::Opened),
 }
 
 impl DriverOptions {
@@ -41,6 +44,8 @@ impl DriverOptions {
             Source::MariaDb(_) => Some(Driver::MariaDb),
             #[cfg(feature = "database-sqlite")]
             Source::Sqlite(_) => Some(Driver::Sqlite),
+            #[cfg(feature = "database-sqlite")]
+            Source::Url(url) if crate::db::source::handles(url) => Some(Driver::Sqlite),
             Source::Url(url) => match url.split_once(':').map(|(scheme, _)| scheme) {
                 #[cfg(feature = "database-postgres")]
                 Some("postgres" | "postgresql") => Some(Driver::Postgres),
@@ -95,6 +100,13 @@ impl DriverOptions {
                 if host.is_some() {
                     return Err(crate::error::fail("SQLite doesn't support database host overrides"));
                 }
+                if let Source::Url(url) = source
+                    && crate::db::source::handles(url)
+                {
+                    return Ok(Self::Source(crate::db::source::Opened {
+                        source: crate::db::source::open(url)?,
+                    }));
+                }
                 let mut options = match source {
                     Source::Sqlite(options) => options.clone(),
                     Source::Url(url) => parse_sqlite_url(url)?,
@@ -123,7 +135,7 @@ impl DriverOptions {
             #[cfg(feature = "database-mysql")]
             Self::MySql { mariadb: false, .. } => Driver::MySql,
             #[cfg(feature = "database-sqlite")]
-            Self::Sqlite(_) => Driver::Sqlite,
+            Self::Sqlite(_) | Self::Source(_) => Driver::Sqlite,
         }
     }
 
@@ -151,7 +163,7 @@ impl DriverOptions {
                 None => format_host_port(&options.host, options.port),
             }),
             #[cfg(feature = "database-sqlite")]
-            Self::Sqlite(_) => None,
+            Self::Sqlite(_) | Self::Source(_) => None,
         }
     }
 }
